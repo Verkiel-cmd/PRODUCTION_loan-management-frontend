@@ -108,3 +108,13 @@ export async function resetPassword(email, password, passwordConfirmation) {
   });
   return data;
 }
+
+export async function resendVerification() {
+  const { data } = await api.get(`${API_ROOT}/email/verification-notification`);
+  return data;
+}
+
+export async function confirmVerification(id, hash, queryString) {
+  const { data } = await api.get(`${API_ROOT}/email/verify/${id}/${hash}?${queryString}`);
+  return data;
+}
