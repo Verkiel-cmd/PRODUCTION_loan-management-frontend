@@ -156,7 +156,7 @@ function runCommand(project, check) {
     `${project.name}: ${check.label}`,
     res.status === 0,
     ms,
-    parser?.(output) || (res.status === 0 ? 'clean' : 'failed'),
+    res.status === 0 ? (parser?.(output) || 'clean') : 'failed',
     output
   );
 }
