@@ -17,20 +17,19 @@ export default function Register() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e) {
+    async function handleSubmit(e) {
     e.preventDefault();
     setError("");
     setLoading(true);
 
     try {
-    const { data } = await register({
-        username: form.username,
-        email: form.email,
-        password: form.password,
-        password_confirmation: form.password_confirmation,
-      });
-
-      setUser(data.user);          // so Dashboard/ProtectedRoute know who you are
+      const user = await register(
+        form.username,
+        form.email,
+        form.password,
+        form.password_confirmation
+      );
+      setUser(user);
       navigate("/dashboard");
     } catch (err) {
       const messages = err.response?.data?.errors;

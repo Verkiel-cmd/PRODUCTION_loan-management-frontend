@@ -23,13 +23,13 @@ export default function Login() {
     setLoading(true);
 
     try {
-    const { data } = await login({
-        username: username,
-        email: email,
-        password: password,
-      });
+    const user = await login(
+        username,
+        email,
+        password
+      );
 
-      setUser(data.user);          // so Dashboard/ProtectedRoute know who you are
+      setUser(user);          // so Dashboard/ProtectedRoute know who you are
       navigate("/dashboard");
     } catch (err) {
       const messages = err.response?.data?.errors;
