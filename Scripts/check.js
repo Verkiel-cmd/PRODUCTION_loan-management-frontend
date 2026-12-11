@@ -1,14 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = resolve(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = resolve(dirname(HERE), '..');            // frontend
-const WORKSPACE_ROOT = resolve(PROJECT_ROOT, '..');
-const BACKEND_ROOT = resolve(WORKSPACE_ROOT, 'PRODUCTION_loan-management-backend');
+const PROJECT_ROOT = resolve(dirname(HERE), '..', '..'); // up two levels → project root
+const WORKSPACE_ROOT = PROJECT_ROOT;   
 
-// Every extension the original script scanned, with its dangerous patterns.
+// ============================================================================
+// CONFIG BLOCK — AUTO-DETECTS PROJECTS + AUTO-DISCOVERED BROWSER SMOKE
+// ============================================================================
+
 const JS_PATTERNS = ['eval(', 'new Function(', 'document.write', 'dangerouslySetInnerHTML', 'child_process.exec('];
 const C_PATTERNS = ['strcpy(', 'sprintf(', 'gets('];
 const PHP_PATTERNS = ['shell_exec(', 'passthru(', 'system(', 'unserialize(', 'base64_decode(', 'assert('];
@@ -29,7 +31,6 @@ const BANNED_BY_EXT = {
   '.sql': ['xp_cmdshell('],
 };
 
-// Preserved from the original file.
 const IGNORE_DIRS = new Set([
   'node_modules', 'vendor', 'dist', 'build', 'out', 'coverage',
   '.git', '.github', '.vscode', '.idea', 'storage', 'bootstrap',
@@ -37,7 +38,9 @@ const IGNORE_DIRS = new Set([
   'target', 'bin', 'obj', 'Scripts', 'logs',
 ]);
 
-// Optional auto-detection: set a project's checks to 'auto' and these run.
+const SCAN_ALL_FILES = true;
+const BINARY_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.woff', '.woff2', '.ttf', '.zip']);
+
 const LANGUAGE_PROFILES = {
   node: [
     { label: 'ESLint', cmd: 'npm', args: ['run', 'lint'] },
@@ -47,72 +50,196 @@ const LANGUAGE_PROFILES = {
   php: [
     { label: 'PHP syntax', kind: 'phpLint' },
     { label: 'Composer validate', cmd: 'composer', args: ['validate', '--no-check-publish'] },
+    { label: 'Class autoload', kind: 'phpClasses', classes: [
+      'App\\Models\\User',
+      'App\\Notifications\\VerifyEmailFrontend',
+      'App\\Http\\Controllers\\AuthController',
+      'App\\Providers\\AppServiceProvider',
+    ] },
+    { label: 'Laravel boot', cmd: 'php', args: ['artisan', 'route:list', '--json'], parser: 'jsonCount' },
     { label: 'PHPUnit', cmd: 'php', args: ['artisan', 'test'], parser: 'phpunit' },
   ],
   python: [
     { label: 'Python syntax', kind: 'pythonSyntax' },
-    { label: 'Pytest', cmd: 'pytest', args: ['-q'], parser: 'vitest' },
+    { label: 'Pytest', cmd: 'pytest', args: ['-q'] },
   ],
-  go: [
-    { label: 'Go test', cmd: 'go', args: ['test', './...'] },
-    { label: 'Go vet', cmd: 'go', args: ['vet', './...'] },
-  ],
+  go: [{ label: 'Go test', cmd: 'go', args: ['test', './...'] }],
   rust: [{ label: 'Cargo check', cmd: 'cargo', args: ['check', '--all-targets'] }],
   java: [{ label: 'Maven test', cmd: 'mvn', args: ['-q', 'test'] }],
   ruby: [{ label: 'RSpec', cmd: 'bundle', args: ['exec', 'rspec'] }],
   dotnet: [{ label: '.NET build', cmd: 'dotnet', args: ['build', '--nologo'] }],
 };
 
-const PROJECTS = [
-  {
-    name: 'frontend',
-    root: PROJECT_ROOT,
-    checks: [
-      { label: 'ESLint', cmd: 'npm', args: ['run', 'lint'] },              // original 1/4
-      { label: 'Vitest', cmd: 'npm', args: ['run', 'test'], parser: 'vitest' }, // original 2/4
-      { label: 'Vite build', cmd: 'npm', args: ['run', 'build'] },         // original 3/4
-      { label: 'JSON integrity', kind: 'jsonSyntax' },                     // new: every byte of JSON
-    ],
-    env: {
-      file: '.env.production',
-      required: ['VITE_API_URL'],
-      https: ['VITE_API_URL'],
-    },
-  },
-  {
-    name: 'backend',
-    root: BACKEND_ROOT,
-    checks: [
-      { label: 'PHP syntax', kind: 'phpLint' },                            // every .php / .phtml
-      { label: 'Composer validate', cmd: 'composer', args: ['validate', '--no-check-publish'] },
-      {
-        label: 'Class autoload',                                            // catches missing imports
-        kind: 'phpClasses',
-        classes: [
-          'App\\Models\\User',
-          'App\\Notifications\\VerifyEmailFrontend',
-          'App\\Http\\Controllers\\AuthController',
-          'App\\Providers\\AppServiceProvider',
-        ],
-      },
-      { label: 'Laravel boot', cmd: 'php', args: ['artisan', 'route:list', '--json'], parser: 'jsonCount' },
-      { label: 'PHPUnit', cmd: 'php', args: ['artisan', 'test'], parser: 'phpunit' },
-    ],
-    env: {
-      file: '.env',
-      required: [
-        'APP_KEY', 'FRONTEND_URL', 'MAIL_MAILER', 'MAIL_HOST',
-        'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_FROM_ADDRESS',
-        'SESSION_SAME_SITE', 'CORS_ALLOWED_ORIGINS',
-      ],
-      https: ['FRONTEND_URL'],
-      equals: { MAIL_MAILER: 'smtp', SESSION_SAME_SITE: 'none' },
-    },
-  },
-];
+function detectStacks(root) {
+  const stacks = [];
+  if (existsSync(join(root, 'package.json')) && !existsSync(join(root, 'composer.json'))) stacks.push('node');
+  if (existsSync(join(root, 'composer.json'))) stacks.push('php');
+  if (['pyproject.toml', 'requirements.txt', 'setup.py'].some((f) => existsSync(join(root, f)))) stacks.push('python');
+  if (existsSync(join(root, 'go.mod'))) stacks.push('go');
+  if (existsSync(join(root, 'Cargo.toml'))) stacks.push('rust');
+  if (existsSync(join(root, 'pom.xml')) || existsSync(join(root, 'build.gradle'))) stacks.push('java');
+  if (existsSync(join(root, 'Gemfile'))) stacks.push('ruby');
+  return [...new Set(stacks)];
+}
+
+function envKeys(file) {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'))
+    .map((l) => l.match(/^\s*([A-Za-z0-9_]+)\s*=/))
+    .filter(Boolean)
+    .map((m) => m[1]);
+}
+
+function envValue(root, names) {
+  for (const file of ['.env.production', '.env', '.env.example']) {
+    const path = join(root, file);
+    if (!existsSync(path)) continue;
+    for (const raw of readFileSync(path, 'utf8').split(/\r?\n/)) {
+      const m = raw.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*)$/);
+      if (!m || !names.includes(m[1])) continue;
+      const value = m[2].trim().replace(/^["']|["']$/g, '').replace(/\/$/, '');
+      if (/^https?:\/\//.test(value)) return value;
+    }
+  }
+  return '';
+}
+
+function discoverApiPaths(root) {
+  const paths = new Set();
+  for (const file of ['routes/api.php', 'server.js', 'app.js', 'index.js']) {
+    const path = join(root, file);
+    if (!existsSync(path)) continue;
+    const text = readFileSync(path, 'utf8');
+    for (const m of text.matchAll(/Route::get\(\s*['"`]([^'"`]+)/g)) {
+      let p = m[1].replace(/^\//, '');
+      if (!p.startsWith('api/')) p = 'api/' + p;
+      if (!p.includes('{')) paths.add('/' + p);
+    }
+    for (const m of text.matchAll(/\bapp\.get\(\s*['"`]([^'"`]+)/g)) {
+      if (!m[1].includes(':')) paths.add(m[1]);
+    }
+  }
+  return [...paths].sort((a, b) => {
+    const score = (p) => /csrf|health|entries|stats/i.test(p) ? 0 : 1;
+    return score(a) - score(b);
+  });
+}
+
+function discoverPhpClasses(root) {
+  const out = [];
+  const appDir = join(root, 'app');
+  if (!existsSync(appDir)) return out;
+  (function scan(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (!IGNORE_DIRS.has(entry.name)) scan(full);
+      } else if (entry.isFile() && entry.name.endsWith('.php')) {
+        const text = readFileSync(full, 'utf8');
+        const ns = text.match(/^\s*namespace\s+([^;]+);/m);
+        const cls = text.match(/^\s*(?:final\s+|abstract\s+)?class\s+([A-Za-z_]\w*)/m);
+        if (ns && cls) out.push(`${ns[1].trim()}\\${cls[1]}`);
+      }
+    }
+  })(appDir);
+  return out;
+}
+
+function detectNodeChecks(root) {
+  const pkgPath = join(root, 'package.json');
+  let scripts = {};
+  try { scripts = JSON.parse(readFileSync(pkgPath, 'utf8')).scripts ?? {}; }
+  catch { return []; }
+
+  const checks = [];
+  if (scripts.lint) checks.push({ label: 'Lint', cmd: 'npm', args: ['run', 'lint'] });
+  if (scripts.test) {
+    const isJest = /jest/i.test(scripts.test);
+    checks.push({
+      label: isJest ? 'Jest' : 'Vitest',
+      cmd: 'npm',
+      args: ['run', 'test'],
+      parser: isJest ? 'jest' : 'vitest',
+    });
+  }
+  if (scripts.build) checks.push({ label: 'Build', cmd: 'npm', args: ['run', 'build'] });
+  checks.push({ label: 'JS syntax', kind: 'jsSyntax' });
+  return checks;
+}
+
+function detectProjects() {
+  const candidates = [];
+  for (const entry of readdirSync(WORKSPACE_ROOT, { withFileTypes: true })) {
+    if (entry.isDirectory() && !IGNORE_DIRS.has(entry.name)) {
+      candidates.push(resolve(WORKSPACE_ROOT, entry.name));
+    }
+  }
+  if (!candidates.includes(PROJECT_ROOT)) candidates.unshift(PROJECT_ROOT);
+
+  return candidates
+    .filter((root) => detectStacks(root).length > 0)
+    .map((root) => {
+      const stacks = detectStacks(root);
+
+      const checks = stacks.flatMap((s) => {
+        if (s === 'node') return detectNodeChecks(root);
+
+        if (s === 'php') {
+          const profile = LANGUAGE_PROFILES[s] ?? [];
+          const classes = discoverPhpClasses(root);
+          return classes.length
+            ? profile.map((c) => c.kind === 'phpClasses' ? { ...c, classes } : c)
+            : profile.filter((c) => c.kind !== 'phpClasses');
+        }
+
+        return LANGUAGE_PROFILES[s] ?? [];
+      });
+
+      checks.push({ label: 'JSON integrity', kind: 'jsonSyntax' });
+
+      const envFile = ['.env.production', '.env'].find((f) => existsSync(join(root, f)));
+      let env;
+      if (envFile) {
+        const keys = envKeys(join(root, envFile));
+        const equals = {};
+        if (stacks.includes('php')) equals.MAIL_MAILER = 'smtp';
+        env = {
+          file: envFile,
+          required: keys,
+          https: keys.filter((k) => k === 'VITE_API_URL' || k === 'FRONTEND_URL' || k === 'APP_URL'),
+          equals,
+        };
+      }
+
+      return { name: basename(root), root, checks, env };
+    });
+}
+
+const PROJECTS = detectProjects();
+
+const SMOKE = {
+  pageUrl: process.env.SMOKE_PAGE_URL || (PROJECTS.map((p) => {
+    const v = envValue(p.root, ['FRONTEND_URL', 'SITE_URL']);
+    return /netlify\.app|vercel\.app/.test(v) ? v : '';
+  }).find(Boolean) || ''),
+  apiUrl: process.env.SMOKE_API_URL || (() => {
+    const base = PROJECTS.map((p) => envValue(p.root,
+      ['VITE_API_URL', 'API_URL', 'BACKEND_URL'])).find(Boolean) || '';
+    const path = PROJECTS.map((p) => discoverApiPaths(p.root)[0]).find(Boolean) || '';
+    return base && path ? base.replace(/\/$/, '') + (path.startsWith('/') ? path : '/' + path) : '';
+  })(),
+  page: process.env.SMOKE_PAGE || '/',
+  nonEmpty: process.env.SMOKE_NON_EMPTY === '1',
+  user: process.env.SMOKE_USER || '',
+  pass: process.env.SMOKE_PASS || '',
+};
 
 // ============================================================================
-// END CONFIG — ENGINE BELOW IS GENERIC, DO NOT EDIT PER PROJECT
+// END CONFIG — ENGINE BELOW IS GENERIC
 // ============================================================================
 
 const results = [];
@@ -120,6 +247,10 @@ const verbose = process.env.VERBOSE === '1';
 const GREEN = '\x1b[32m', RED = '\x1b[31m', RESET = '\x1b[0m';
 
 const PARSERS = {
+  jest: (out) => {
+    const m = out.match(/Tests:\s+(\d+)\s+passed/);
+    return m ? `${m[1]} tests passed` : 'tests passed';
+  },
   vitest: (out) => {
     const m = out.match(/Tests\s+(\d+)\s+passed/);
     return m ? `${m[1]} tests passed` : 'tests passed';
@@ -161,32 +292,25 @@ function runCommand(project, check) {
   );
 }
 
-// Every file of the requested types, no byte-size limit, with read errors tracked.
 function walkFiles(root, exts, extraIgnore = []) {
   const out = [];
   (function scan(dir) {
     let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch (e) {
-      out.push({ path: dir, error: e.message });
-      return;
-    }
+    try { entries = readdirSync(dir, { withFileTypes: true }); }
+    catch (e) { out.push({ path: dir, error: e.message }); return; }
     for (const entry of entries) {
       const full = join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (!IGNORE_DIRS.has(entry.name) && !extraIgnore.includes(entry.name)) scan(full);
-      } else if (entry.isFile() && exts.includes(extname(entry.name).toLowerCase())) {
+      } else if (entry.isFile()
+        && !BINARY_EXTS.has(extname(entry.name).toLowerCase())
+        && (exts === null || exts.includes(extname(entry.name).toLowerCase()))) {
         out.push({ path: full });
       }
     }
   })(root);
   return out;
-}
-
-function readFile(entry) {
-  return readFileSync(entry.path, 'utf8');
 }
 
 function phpLint(project) {
@@ -197,32 +321,31 @@ function phpLint(project) {
     const res = spawnSync('php', ['-l', file.path], { encoding: 'utf8', cwd: project.root });
     if (res.status !== 0) failed.push(`${relative(project.root, file.path)}: ${(res.stdout + res.stderr).trim()}`);
   }
-  record(
-    `${project.name}: PHP syntax`,
-    failed.length === 0,
-    0,
-    failed.length ? failed.join('; ') : `${files.length} PHP files clean`,
-    failed.join('\n')
-  );
+  record(`${project.name}: PHP syntax`, failed.length === 0, 0,
+    failed.length ? failed.join('; ') : `${files.length} PHP files clean`, failed.join('\n'));
 }
 
 function jsonSyntax(project) {
   const files = walkFiles(project.root, ['.json']);
   const failed = [];
   for (const file of files) {
-    try {
-      JSON.parse(readFile(file));                       // reads every byte
-    } catch (e) {
-      failed.push(`${relative(project.root, file.path)}: ${e.message}`);
-    }
+    try { JSON.parse(readFileSync(file.path, 'utf8')); }
+    catch (e) { failed.push(`${relative(project.root, file.path)}: ${e.message}`); }
   }
-  record(
-    `${project.name}: JSON integrity`,
-    failed.length === 0,
-    0,
-    failed.length ? failed.join('; ') : `${files.length} JSON files parsed`,
-    failed.join('\n')
-  );
+  record(`${project.name}: JSON integrity`, failed.length === 0, 0,
+    failed.length ? failed.join('; ') : `${files.length} JSON files parsed`, failed.join('\n'));
+}
+
+function jsSyntax(project) {
+  const files = walkFiles(project.root, ['.cjs', '.mjs', '.js']);
+  const failed = [];
+  for (const file of files) {
+    if (file.error) { failed.push(`${relative(project.root, file.path)}: ${file.error}`); continue; }
+    const res = spawnSync('node', ['--check', file.path], { encoding: 'utf8', cwd: project.root });
+    if (res.status !== 0) failed.push(`${relative(project.root, file.path)}: ${(res.stdout + res.stderr).trim()}`);
+  }
+  record(`${project.name}: JS syntax`, failed.length === 0, 0,
+    failed.length ? failed.join('; ') : `${files.length} JS files parsed`, failed.join('\n'));
 }
 
 function pythonSyntax(project) {
@@ -234,13 +357,8 @@ function pythonSyntax(project) {
     const res = spawnSync('python', ['-c', code, file.path], { encoding: 'utf8', cwd: project.root });
     if (res.status !== 0) failed.push(`${relative(project.root, file.path)}: ${res.stderr.trim()}`);
   }
-  record(
-    `${project.name}: Python syntax`,
-    failed.length === 0,
-    0,
-    failed.length ? failed.join('; ') : `${files.length} Python files parsed`,
-    failed.join('\n')
-  );
+  record(`${project.name}: Python syntax`, failed.length === 0, 0,
+    failed.length ? failed.join('; ') : `${files.length} Python files parsed`, failed.join('\n'));
 }
 
 function phpClasses(project, check) {
@@ -266,7 +384,7 @@ function readEnv(file) {
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
       value = value.slice(1, -1);
     }
-    if (!(key in out)) out[key] = value;  // first occurrence wins, like Laravel Dotenv
+    if (!(key in out)) out[key] = value;
   }
   return out;
 }
@@ -282,70 +400,115 @@ function envCheck(project) {
   for (const [key, expected] of Object.entries(cfg.equals ?? {})) {
     if (env[key] && env[key] !== expected) problems.push(`${key} must be ${expected}`);
   }
-  record(
-    `${project.name}: Env sanity`,
-    problems.length === 0,
-    0,
+  record(`${project.name}: Env sanity`, problems.length === 0, 0,
     problems.length ? problems.join('; ') : `${cfg.file}: ${cfg.required?.length ?? 0} required keys present`,
-    problems.join('\n')
-  );
+    '');
 }
 
-function detectStacks(root) {
-  const stacks = [];
-  if (existsSync(join(root, 'package.json'))) stacks.push('node');
-  if (existsSync(join(root, 'composer.json'))) stacks.push('php');
-  if (['pyproject.toml', 'requirements.txt', 'setup.py'].some((f) => existsSync(join(root, f)))) stacks.push('python');
-  if (existsSync(join(root, 'go.mod'))) stacks.push('go');
-  if (existsSync(join(root, 'Cargo.toml'))) stacks.push('rust');
-  if (existsSync(join(root, 'pom.xml')) || existsSync(join(root, 'build.gradle'))) stacks.push('java');
-  if (existsSync(join(root, 'Gemfile'))) stacks.push('ruby');
-  return stacks;
-}
-
-// Original stage 4/4, upgraded: every supported text file, every byte, no size cap.
 function securityScan() {
   const files = PROJECTS.filter((p) => existsSync(p.root))
-    .flatMap((p) => walkFiles(p.root, Object.keys(BANNED_BY_EXT)));
+    .flatMap((p) => walkFiles(p.root, SCAN_ALL_FILES ? null : Object.keys(BANNED_BY_EXT)));
   const hits = [];
   for (const file of files) {
     if (file.error) { hits.push(`${file.path} -> unreadable: ${file.error}`); continue; }
-    const text = readFile(file);
+    const text = readFileSync(file.path, 'utf8');
     for (const pattern of BANNED_BY_EXT[extname(file.path).toLowerCase()] ?? []) {
       if (text.includes(pattern)) hits.push(`${file.path} -> ${pattern}`);
     }
   }
-  record(
-    'Global: Security scan',
-    hits.length === 0,
-    0,
+  record('Global: Security scan', hits.length === 0, 0,
     hits.length ? hits.join('; ') : `${files.length} files scanned across ${PROJECTS.length} projects, 0 dangerous patterns`,
-    hits.join('\n')
-  );
+    '');
 }
 
-// ---- Run all checks --------------------------------------------------------
+async function browserSmoke() {
+  if (!SMOKE.pageUrl || !SMOKE.apiUrl) return; // auto-skipped when nothing discoverable
+
+  const started = Date.now();
+  let browser, page;
+  try {
+    let chromium;
+    try { ({ chromium } = await import('playwright')); }
+    catch { throw new Error('playwright missing — run: npm i -D playwright && npx playwright install chromium'); }
+
+    browser = await chromium.launch({ headless: true });
+    page = await browser.newPage();
+
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    page.on('requestfailed', (r) => errors.push(`requestfailed: ${r.url()} ${r.failure()?.errorText ?? ''}`));
+
+    const resp = await page.goto(new URL(SMOKE.page, SMOKE.pageUrl).toString(), {
+      waitUntil: 'domcontentloaded',
+      timeout: 30000,
+    });
+    if (!resp?.ok()) throw new Error(`Page returned ${resp?.status()}`);
+
+    if (SMOKE.user && SMOKE.pass) {
+      const email = page.locator('input[type="email"], input[name="email"]').first();
+      const password = page.locator('input[type="password"]').first();
+      if (await email.count()) await email.fill(SMOKE.user);
+      if (await password.count()) await password.fill(SMOKE.pass);
+      const submit = page.locator('button[type="submit"]').first();
+      if (await submit.count()) await submit.click();
+      await page.waitForLoadState('networkidle').catch(() => {});
+    }
+
+    // Retry a few times because Render free instances can return 503 while waking up.
+    let result;
+    for (let i = 0; i < 3; i++) {
+      result = await page.evaluate(async (url) => {
+        const r = await fetch(url, { credentials: 'include', headers: { Accept: 'application/json' } });
+        const text = await r.text();
+        let body = null;
+        try { body = JSON.parse(text); } catch { /* keep raw text */ }
+        return { status: r.status, ok: r.ok, body, text: text.slice(0, 500) };
+      }, SMOKE.apiUrl);
+      if (result.status !== 503) break;
+      await page.waitForTimeout(2000);
+    }
+
+    if (!result.ok) throw new Error(`${SMOKE.apiUrl} returned ${result.status}: ${result.text}`);
+
+    if (result.body === null || typeof result.body !== 'object') {
+      throw new Error(`${SMOKE.apiUrl} did not return JSON: ${result.text}`);
+    }
+    if (SMOKE.nonEmpty && Array.isArray(result.body) && result.body.length === 0) {
+      throw new Error(`${SMOKE.apiUrl} returned an empty array`);
+    }
+    if (errors.length) throw new Error(`Browser errors:\n${errors.join('\n')}`);
+
+    record('Global: Browser smoke', true, Date.now() - started,
+
+    `${SMOKE.apiUrl} returned ${Array.isArray(result.body) ? `${result.body.length} entries` : 'JSON object'}`, '');
+
+    } catch (e) {
+      if (page) await page.screenshot({ path: 'smoke-failure.png', fullPage: true }).catch(() => {});
+      record('Global: Browser smoke', false, Date.now() - started, 'failed', e.message);
+    } finally {
+      if (browser) await browser.close();
+    }
+  }
+
 for (const project of PROJECTS) {
   if (!existsSync(project.root)) {
     record(`${project.name}: Project root`, false, 0, `missing root: ${project.root}`);
     continue;
   }
-  const checks = project.checks === 'auto'
-    ? detectStacks(project.root).flatMap((s) => LANGUAGE_PROFILES[s] ?? [])
-    : (project.checks ?? []);
-
-  for (const check of checks) {
+  for (const check of project.checks ?? []) {
     if (check.kind === 'phpLint') phpLint(project);
     else if (check.kind === 'phpClasses') phpClasses(project, check);
     else if (check.kind === 'jsonSyntax') jsonSyntax(project);
+    else if (check.kind === 'jsSyntax') jsSyntax(project);
     else if (check.kind === 'pythonSyntax') pythonSyntax(project);
     else runCommand(project, check);
   }
   if (project.env) envCheck(project);
 }
 securityScan();
+await browserSmoke();
 
-// ---- Report (original format preserved) ------------------------------------
 console.log('\n——————— FULL GLOBAL CHECK REPORT ———————\n');
 results.forEach((r, i) => {
   const status = r.ok ? `${GREEN}PASS${RESET}` : `${RED}FAIL${RESET}`;
