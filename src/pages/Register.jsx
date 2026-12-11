@@ -1,12 +1,11 @@
 import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext"; 
-import axios from "axios";
+import { register } from "../api/auth";
 
 export default function Register() {
 
   const { setUser } = useAuth();
-  const API_URL = import.meta.env.VITE_API_URL ?? "";
 
   const navigate = useNavigate();
   const [form, setForm] = useState({
@@ -24,14 +23,12 @@ export default function Register() {
     setLoading(true);
 
     try {
-    const { data } = await axios.post(`${API_URL}/api/register`, {
+    const { data } = await register({
         username: form.username,
         email: form.email,
         password: form.password,
         password_confirmation: form.password_confirmation,
-      },
-      { withCredentials: true }
-    );
+      });
 
       setUser(data.user);          // so Dashboard/ProtectedRoute know who you are
       navigate("/dashboard");

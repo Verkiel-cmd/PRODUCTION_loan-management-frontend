@@ -1,12 +1,11 @@
 import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import axios from "axios";
+import { login } from "../api/auth";
 
 export default function Login() {
 
   const { setUser } = useAuth();
-  const API_URL = import.meta.env.VITE_API_URL ?? "";
 
   const navigate = useNavigate();
   // Pre-filled with the seeded admin credentials (see backend DatabaseSeeder:
@@ -24,13 +23,11 @@ export default function Login() {
     setLoading(true);
 
     try {
-    const { data } = await axios.post(`${API_URL}/api/login`, {
+    const { data } = await login({
         username: username,
         email: email,
         password: password,
-      },
-      { withCredentials: true }
-    );
+      });
 
       setUser(data.user);          // so Dashboard/ProtectedRoute know who you are
       navigate("/dashboard");
