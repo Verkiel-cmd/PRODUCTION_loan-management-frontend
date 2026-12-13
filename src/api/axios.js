@@ -78,6 +78,15 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
+const PUBLIC_PATHS = [
+  "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+];
+
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -92,7 +101,7 @@ api.interceptors.response.use(
 
     if (
       error.response?.status === 401 &&
-      !["/login", "/register"].includes(window.location.pathname)
+      !PUBLIC_PATHS.includes(window.location.pathname)
     ) {
       window.location.href = "/login";
     }
